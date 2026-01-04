@@ -17,6 +17,9 @@ The primary goal of this service is to accept product offer details via a JSON p
 * **Rule-Based Scoring:** A rule layer calculates a score of up to 50 points based on predefined criteria, including role relevance, industry match, and data completeness.
 * **AI Reasoning:** An AI layer adds up to 50 points based on its analysis of the lead's profile and the offer's value propositions, providing a contextual reasoning for the score and a final intent classification.
 * **Results APIs:** Provides an endpoint to retrieve scored leads as a JSON array and an optional endpoint to export the results as a CSV file.
+* **Async Scoring:** Lead scoring runs asynchronously via Celery with Redis as the message broker, allowing non-blocking API responses.
+* **Task Status Tracking:** Check the status of scoring tasks and retrieve results when complete.
+* **Partial Success Handling:** If individual leads fail to score, the system continues processing remaining leads and reports failures.
 
 ---
 
@@ -24,13 +27,50 @@ The primary goal of this service is to accept product offer details via a JSON p
 
 * **Backend Framework:** Django & Django REST Framework
 * **AI Integration:** Gemini AI
-* **Database:** SQLite3 
+* **Database:** SQLite3
+* **Task Queue:** Celery with Redis
+* **Containerization:** Docker & Docker Compose
 
 ---
 
 ## ⚙️ Setup Instructions
 
-Follow these steps to set up and run the project locally.
+### Option 1: Docker (Recommended)
+
+The easiest way to run the project is using Docker Compose, which sets up Django, Celery, and Redis automatically.
+
+1.  **Clone the Repository:**
+    ```bash
+    git clone https://github.com/Sufail07/Lead-Scoring-System.git
+    cd Lead-Scoring-System
+    ```
+
+2.  **Environment Variables:** Create a `.env` file in the project root:
+    ```
+    # .env
+    GEMINI_API_KEY=your_ai_api_key_here
+    ```
+
+3.  **Start the Services:**
+    ```bash
+    docker compose up -d
+    ```
+
+    This starts:
+    - **web**: Django application on port 8000
+    - **celery**: Celery worker for async task processing
+    - **redis**: Redis message broker on port 6379
+
+4.  **Access the API:** The API is available at `http://localhost:8000/api/`
+
+5.  **Stop the Services:**
+    ```bash
+    docker compose down
+    ```
+
+### Option 2: Local Development
+
+Follow these steps to set up and run the project locally without Docker.
 
 1.  **Clone the Repository:**
     ```bash
@@ -51,12 +91,25 @@ Follow these steps to set up and run the project locally.
     python manage.py makemigrations
     python manage.py migrate
     ```
-5.  **Environment Variables:** Create a `.env` file in the project root with your Gemini API key.
+5.  **Environment Variables:** Create a `.env` file in the project root:
     ```
     # .env
     GEMINI_API_KEY=your_ai_api_key_here
+    CELERY_BROKER_URL=redis://localhost:6379/0
+    CELERY_RESULT_BACKEND=redis://localhost:6379/0
     ```
-6.  **Run the Server:**
+6.  **Start Redis:** (Required for Celery)
+    ```bash
+    # Using Docker
+    docker run -d -p 6379:6379 redis:7-alpine
+    
+    # Or install Redis locally and run: redis-server
+    ```
+7.  **Start Celery Worker:** (In a separate terminal)
+    ```bash
+    celery -A leads worker --loglevel=info
+    ```
+8.  **Run the Server:**
     ```bash
     python manage.py runserver
     ```
@@ -105,19 +158,73 @@ role,company,industry,location,linkedin_bio
 
 ### **3. `POST /score`**
 
-This endpoint triggers the scoring pipeline for all leads associated with a specific offer along with an offer_id integer.
+This endpoint triggers the async scoring pipeline for all unscored leads associated with a specific offer. The scoring runs in the background via Celery.
 
 * **Endpoint:** `/api/score/<int:offer_id>/`
 * **Method:** `POST`
+* **Response (202 Accepted):**
+    ```json
+    {
+      "message": "Scoring task started for offer 1",
+      "task_id": "361f39b3-1d4f-480a-8520-41292cd65e3b",
+      "leads_to_score": 3
+    }
+    ```
 
-### **4. `GET /results`**
+### **4. `GET /score/status/<task_id>`**
+
+This endpoint checks the status of an async scoring task.
+
+* **Endpoint:** `/api/score/status/<str:task_id>/`
+* **Method:** `GET`
+* **Response (Task Pending):**
+    ```json
+    {
+      "task_id": "361f39b3-1d4f-480a-8520-41292cd65e3b",
+      "status": "PENDING"
+    }
+    ```
+* **Response (Task Completed):**
+    ```json
+    {
+      "task_id": "361f39b3-1d4f-480a-8520-41292cd65e3b",
+      "status": "SUCCESS",
+      "result": {
+        "status": "COMPLETED",
+        "offer_id": 1,
+        "total": 3,
+        "scored": 3,
+        "failed": 0,
+        "failed_leads": []
+      }
+    }
+    ```
+* **Response (Partial Success):**
+    ```json
+    {
+      "task_id": "361f39b3-1d4f-480a-8520-41292cd65e3b",
+      "status": "SUCCESS",
+      "result": {
+        "status": "COMPLETED",
+        "offer_id": 1,
+        "total": 3,
+        "scored": 2,
+        "failed": 1,
+        "failed_leads": [
+          {"lead_id": 3, "name": "John Doe", "error": "API error message"}
+        ]
+      }
+    }
+    ```
+
+### **5. `GET /results`**
 
 This endpoint returns a JSON array of the scored leads.
 
 * **Endpoint:** `/api/results/`
 * **Method:** `GET`
 
-### **5. `GET /export`**
+### **6. `GET /export`**
 
 This endpoint returns a link to download CSV file of the scored leads.
 
