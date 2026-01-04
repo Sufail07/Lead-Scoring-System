@@ -9,6 +9,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
 
+# Celery Configuration
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
+CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', 'redis://localhost:6379/0')
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
@@ -18,7 +22,7 @@ SECRET_KEY = 'django-insecure-yjs*)b((bo^28xsw+cra7b5xwv&0e!5&ytv7=&(!(jr@=t4-_-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = ['lead-scoring-system-4eiv.onrender.com']
+ALLOWED_HOSTS = ['lead-scoring-system-4eiv.onrender.com', 'localhost', '127.0.0.1', '0.0.0.0']
 
 
 # Application definition
@@ -68,10 +72,12 @@ WSGI_APPLICATION = 'leads.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
+# Use /app/data for Docker volume mount, fallback to BASE_DIR for local dev
+DB_DIR = Path(os.getenv('DB_DIR', BASE_DIR))
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'NAME': DB_DIR / 'db.sqlite3',
     }
 }
 

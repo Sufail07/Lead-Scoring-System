@@ -9,7 +9,8 @@ from io import StringIO
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
 from django.http import HttpResponse
-from .helpers import get_rule_points, get_ai_response
+from .tasks import score_leads_task
+from celery.result import AsyncResult
 # Create your views here.
 
 
@@ -112,48 +113,64 @@ def upload_leads(request, offer_id):
 
 
 @extend_schema(
-    summary="Score leads associated with an offer",
-    description="Triggers the rule-based and AI-powered scoring process for leads for a specific offer. The result is saved to the lead record.",
+    summary="Score leads associated with an offer (async)",
+    description="Triggers the rule-based and AI-powered scoring process for leads for a specific offer as a background task. Returns a task_id to track progress.",
     parameters=[
         OpenApiParameter(name='offer_id', description='ID of the offer to score', required=True, type=int, location=OpenApiParameter.PATH),
     ],
     request=None,
     responses={
-        200: OpenApiResponse(description="Scoring completed successfully."),
+        202: OpenApiResponse(description="Scoring task started successfully. Returns task_id."),
+        400: OpenApiResponse(description="Bad Request - No leads to score."),
         404: OpenApiResponse(description="Not Found - The specified offer_id does not exist."),
-        500: OpenApiResponse(description="Internal Server Error during scoring process."),
     },
     tags=['Offers']
 )
 @api_view(['POST'])
 def get_leads_score(request, offer_id):
     offer = get_object_or_404(Offer, id=offer_id)
-    try:
-        # In case all the leads are scored for the given offer, the function stops.
-        leads_to_score = offer.leads.filter(score__isnull=True, intent_label__isnull=True, reasoning__isnull=True)
-        if not leads_to_score.exists():
-            return Response({'message': 'No leads left to score on this offer'}, status=status.HTTP_400_BAD_REQUEST)
-        
-        for lead in leads_to_score:
-            
-            # for each lead we find the rule layer point out of 50 and the AI layer point out of 50. The AI layer also returns the AI verdict on the Intent and the reasoning for the verdict. 
-            rule_layer_points = get_rule_points(lead)
-            ai_layer_response = get_ai_response(lead)
-            
-            if 'error' in ai_layer_response:
-                return Response(ai_layer_response, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-            
-            # The calculated score out of 100, is saved to the corresponding object, along with the intent and reasoning.
-            final_score = rule_layer_points + ai_layer_response['AI_score']
-            lead.score = final_score
-            lead.intent_label = ai_layer_response['Intent']
-            lead.reasoning = ai_layer_response['Reason']
-            lead.save()
-            
-        return Response({'message': f'Scoring completed on the offer with id: {offer_id}'}, status=status.HTTP_200_OK)
+    
+    leads_to_score = offer.leads.filter(score__isnull=True, intent_label__isnull=True, reasoning__isnull=True)
+    if not leads_to_score.exists():
+        return Response({'message': 'No leads left to score on this offer'}, status=status.HTTP_400_BAD_REQUEST)
+    
+    task = score_leads_task.delay(offer_id)
+    
+    return Response({
+        'message': f'Scoring task started for offer {offer_id}',
+        'task_id': task.id,
+        'leads_to_score': leads_to_score.count()
+    }, status=status.HTTP_202_ACCEPTED)
 
-    except Exception as e:
-        return Response({'error': f'An unexpected error occurred: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+@extend_schema(
+    summary="Check scoring task status",
+    description="Returns the current status of a scoring task.",
+    parameters=[
+        OpenApiParameter(name='task_id', description='ID of the scoring task', required=True, type=str, location=OpenApiParameter.PATH),
+    ],
+    request=None,
+    responses={
+        200: OpenApiResponse(description="Task status retrieved successfully."),
+    },
+    tags=['Offers']
+)
+@api_view(['GET'])
+def get_task_status(request, task_id):
+    result = AsyncResult(task_id)
+    
+    response_data = {
+        'task_id': task_id,
+        'status': result.status,
+    }
+    
+    if result.ready():
+        if result.successful():
+            response_data['result'] = result.result
+        else:
+            response_data['error'] = str(result.result)
+    
+    return Response(response_data, status=status.HTTP_200_OK)
 
 
 '''
